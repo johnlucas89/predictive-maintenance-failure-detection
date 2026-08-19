@@ -1,0 +1,20 @@
+# Data
+data/
+
+# Trained model artifacts (regenerate from the notebook)
+artifacts/
+api/artifacts/
+
+# Python
+__pycache__/
+*.pyc
+venv/
+.venv/
+env/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# OS
+.DS_Store
+Thumbs.db
