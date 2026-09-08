@@ -4,6 +4,7 @@ data/
 # Trained model artifacts (regenerate from the notebook)
 artifacts/
 api/artifacts/
+archive/
 
 # Python
 __pycache__/
