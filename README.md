@@ -12,7 +12,7 @@ Knowing *which* failure is likely is more actionable for a maintenance team than
 
 ## Approach
 
-Three models are trained on an identical stratified train/test split, using SMOTE to address the severe class imbalance (some failure types have fewer than 20 examples in the full 10,000-row dataset) and two engineered features (`power` = speed × torque, `temperature_difference` = process − air temperature):
+Three models are trained on an identical stratified train/test split, using SMOTE to address the severe class imbalance (some failure types have fewer than 20 examples in the full 10,000-row dataset) and three engineered features (`power` = speed × torque, `temperature_difference` = process − air temperature, `tool_strain` = torque x tool_wear):
 
 | Model | Framework | Imbalance Strategy |
 |---|---|---|

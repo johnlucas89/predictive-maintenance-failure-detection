@@ -1,53 +1,36 @@
 """
 FastAPI serving layer for the AI4I 2020 predictive maintenance model.
 
-Loads the trained PyTorch model (SMOTE-resampled training strategy),
-fitted scaler, feature column order, and deployment config produced by
-the notebook's "Save Model Artifacts" section, and exposes a single
-/predict endpoint that returns a failure probability and classification
-for a given set of sensor readings.
+Loads the trained TensorFlow/Keras model (SMOTE-resampled, multiclass
+failure-type classification) and the fitted scaler/feature/class metadata
+produced by the notebook's "Save Model Artifacts" section, and exposes a
+single /predict endpoint that returns the predicted failure type and the
+full class probability distribution for a given set of sensor readings.
 
-Model choice: PyTorch NN trained on SMOTE-resampled data was selected
-over class-weighted Keras for its higher, more stable ROC-AUC across
-repeated training runs -- see the notebook's conclusion for the full
-reasoning and the precision-recall analysis behind the 0.6 threshold.
+Model choice: TensorFlow NN trained on SMOTE-resampled data was selected
+over Random Forest and PyTorch for the best macro recall and a ROC-AUC
+essentially tied with PyTorch for the best of the three -- Random Forest's
+higher raw accuracy is misleading here, since it comes with the worst
+macro recall of the three (accuracy is dominated by the large "No Failure"
+class). See the notebook's conclusion for the full reasoning, including
+the target-leakage fix behind these numbers and the known RNF-class
+limitation (Random Failure is not meaningfully detectable by any of the
+three models -- this is a property of the dataset, not the model).
 """
 
 from contextlib import asynccontextmanager
 from enum import Enum
-import json
 
 import joblib
+import numpy as np
 import pandas as pd
-import torch
-import torch.nn as nn
 from fastapi import FastAPI
 from pydantic import BaseModel, Field
+from tensorflow import keras
 
 ARTIFACTS_DIR = "artifacts"
 
 ml_models = {}
-
-
-class FailureClassifier(nn.Module):
-    """Must match the architecture trained in the notebook exactly --
-    only the weights are saved, not the architecture definition."""
-
-    def __init__(self, input_dim):
-        super(FailureClassifier, self).__init__()
-        self.net = nn.Sequential(
-            nn.Linear(input_dim, 32),
-            nn.ReLU(),
-            nn.BatchNorm1d(32),
-            nn.Dropout(0.2),
-            nn.Linear(32, 16),
-            nn.ReLU(),
-            nn.Linear(16, 1),
-            nn.Sigmoid()
-        )
-
-    def forward(self, x):
-        return self.net(x)
 
 
 class MachineType(str, Enum):
@@ -79,27 +62,22 @@ class SensorReading(BaseModel):
 
 
 class PredictionResponse(BaseModel):
-    failure_probability: float
-    failure_predicted: bool
-    threshold_used: float
+    predicted_failure_type: str
+    confidence: float
+    class_probabilities: dict[str, float]
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Load model artifacts once at startup, not per-request
-    checkpoint = torch.load(f"{ARTIFACTS_DIR}/model.pt", map_location="cpu")
-    model = FailureClassifier(checkpoint["input_dim"])
-    model.load_state_dict(checkpoint["state_dict"])
-    model.eval()
-    ml_models["model"] = model
+    ml_models["model"] = keras.models.load_model(
+        f"{ARTIFACTS_DIR}/predictive_maintenance_model.keras"
+    )
 
-    ml_models["scaler"] = joblib.load(f"{ARTIFACTS_DIR}/scaler.joblib")
-
-    with open(f"{ARTIFACTS_DIR}/feature_columns.json") as f:
-        ml_models["feature_columns"] = json.load(f)
-
-    with open(f"{ARTIFACTS_DIR}/deployment_config.json") as f:
-        ml_models["deployment_config"] = json.load(f)
+    metadata = joblib.load(f"{ARTIFACTS_DIR}/pipeline_metadata.joblib")
+    ml_models["scaler"] = metadata["scaler"]
+    ml_models["feature_columns"] = metadata["features"]
+    ml_models["class_names"] = metadata["class_names"]
 
     yield
     ml_models.clear()
@@ -107,9 +85,9 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="Predictive Maintenance API",
-    description="Predicts machine failure probability from industrial sensor readings, "
-    "using a PyTorch model trained on SMOTE-resampled AI4I 2020 data.",
-    version="1.0.0",
+    description="Predicts the specific machine failure type from industrial sensor "
+    "readings, using a TensorFlow/Keras model trained on SMOTE-resampled AI4I 2020 data.",
+    version="2.0.0",
     lifespan=lifespan,
 )
 
@@ -124,7 +102,7 @@ def predict(reading: SensorReading):
     feature_columns = ml_models["feature_columns"]
     scaler = ml_models["scaler"]
     model = ml_models["model"]
-    threshold = ml_models["deployment_config"]["decision_threshold"]
+    class_names = ml_models["class_names"]
 
     # Build a single-row DataFrame matching the training-time feature shape
     raw = pd.DataFrame([{
@@ -151,12 +129,13 @@ def predict(reading: SensorReading):
 
     scaled = scaler.transform(encoded)
 
-    with torch.no_grad():
-        input_tensor = torch.tensor(scaled, dtype=torch.float32)
-        probability = float(model(input_tensor).item())
+    probabilities = model.predict(scaled, verbose=0)[0]
+    predicted_idx = int(np.argmax(probabilities))
 
     return PredictionResponse(
-        failure_probability=round(probability, 4),
-        failure_predicted=probability >= threshold,
-        threshold_used=threshold,
+        predicted_failure_type=class_names[predicted_idx],
+        confidence=round(float(probabilities[predicted_idx]), 4),
+        class_probabilities={
+            name: round(float(prob), 4) for name, prob in zip(class_names, probabilities)
+        },
     )
